@@ -67,10 +67,25 @@ ipcMain.handle("claude:token", (_, t) => {
   try { execFileSync("security", ["add-generic-password", "-U", "-s", KEY.service, "-a", "claude-token", "-w", t]); return true; } catch { return false; }
 });
 ipcMain.handle("claude:hasToken", () => !!keychainGet("claude-token"));
-// Opens Terminal on `claude setup-token`: the user signs in in their browser and gets a token that lasts a year.
-ipcMain.handle("claude:login", () => {
-  const sh = `export PATH=${JSON.stringify(PATHENV)}; clear; echo 'Sign in to Claude for Booked. When it prints a token starting with sk-ant-, copy it and paste it into Booked.'; echo; claude setup-token`;
+// Opens Terminal on `claude setup-token` and records its output; Booked watches the recording and saves the token itself,
+// so the user only approves in the browser (no copy-paste). Wide columns keep the token on one line.
+let loginWatch = null;
+ipcMain.handle("claude:login", (e) => {
+  const rec = path.join(app.getPath("userData"), "claude-login.txt");
+  try { fs.unlinkSync(rec); } catch {}
+  const sh = `export PATH=${JSON.stringify(PATHENV)}; clear; echo 'Approve Booked in your browser. Booked saves your sign-in by itself; you can close this window after.'; script -q ${JSON.stringify(rec)} /bin/zsh -c 'stty cols 1000; claude setup-token'`;
   spawn("osascript", ["-e", `tell application "Terminal" to do script ${JSON.stringify(sh)}`, "-e", 'tell application "Terminal" to activate']);
+  clearInterval(loginWatch);
+  const started = Date.now();
+  loginWatch = setInterval(() => {
+    let txt = ""; try { txt = fs.readFileSync(rec, "utf8").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""); } catch {}
+    const m = txt.match(/sk-ant-[A-Za-z0-9_-]{40,}/);
+    if (m) {
+      try { execFileSync("security", ["add-generic-password", "-U", "-s", KEY.service, "-a", "claude-token", "-w", m[0]]); } catch {}
+      try { fs.unlinkSync(rec); } catch {}
+      clearInterval(loginWatch); e.sender.send("chat:event", { type: "login-ok", text: "" });
+    } else if (Date.now() - started > 15 * 60 * 1000) { clearInterval(loginWatch); try { fs.unlinkSync(rec); } catch {} }
+  }, 1500);
   return true;
 });
 const AUTH = /401|authenticat|expired|\/login|not logged in|invalid api key/i;

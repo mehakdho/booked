@@ -39,6 +39,7 @@ B.chat.on((ev) => {
   else if (ev.type === "tool") bubble("tool", "↳ " + ev.text);
   else if (ev.type === "error") bubble("err", ev.text);
   else if (ev.type === "login") { log.append(signIn(ev.text)); log.scrollTop = 1e9; }
+  else if (ev.type === "login-ok") { for (const c of document.querySelectorAll(".signin")) c.remove(); bubble("", "✓ You're signed in to Claude for a year. Ask me anything."); foot(); if (page === "connections") render(); }
   else if (ev.type === "done") done();
 });
 sendBtn.onclick = () => ask(box.value);
@@ -47,9 +48,9 @@ box.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefaul
 
 // One sign-in card, used in chat and on Connections: opens Terminal on `claude setup-token`, then takes the pasted token.
 function signIn(note) {
-  const c = h(`<div class="card" style="max-width:520px"><b>Sign in to Claude</b><p class="small">${esc(note || "")} 1. Press the button: Terminal opens and your browser asks you to approve. 2. Copy the token it prints (starts with sk-ant-). 3. Paste it here. It's kept in your Mac's keychain and lasts a year.</p>
+  const c = h(`<div class="card signin" style="max-width:520px"><b>Sign in to Claude</b><p class="small">${esc(note || "")} Press the button and approve in your browser. Booked saves the sign-in by itself (in your Mac's keychain) and it lasts a year.</p>
     <div class="row"><button class="primary go">Sign in to Claude</button></div>
-    <div class="row" style="margin-top:8px"><input class="tok" type="password" placeholder="Paste token (sk-ant-…)" style="flex:1"><button class="save">Save</button></div><span class="small out"></span></div>`);
+    <details style="margin-top:8px"><summary class="small">Didn't work? Paste the code instead</summary><div class="row" style="margin-top:6px"><input class="tok" type="password" placeholder="Paste token (sk-ant-…)" style="flex:1"><button class="save">Save</button></div></details><span class="small out"></span></div>`);
   $(".go", c).onclick = () => B.claude.login();
   $(".save", c).onclick = async () => {
     const ok = await B.claude.token($(".tok", c).value); $(".tok", c).value = "";
