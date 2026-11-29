@@ -1,7 +1,7 @@
 {
   "name": "booked",
   "productName": "Booked",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Your podcast booking department, with Claude inside.",
   "main": "main.js",
   "license": "MIT",
@@ -10,7 +10,7 @@
     "dist": "electron-builder --mac --arm64"
   },
   "devDependencies": {
-    "electron": "^44.10.2",
+    "electron": "44.10.2",
     "electron-builder": "25.1.8"
   },
   "build": {

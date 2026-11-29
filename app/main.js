@@ -12,7 +12,9 @@ let win, chatProc = null;
 
 // GUI apps on macOS don't get the shell PATH, so ask a login shell once.
 let PATHENV = process.env.PATH;
-try { PATHENV = execFileSync("/bin/zsh", ["-lc", "echo $PATH"]).toString().trim(); } catch {}
+try { PATHENV = execFileSync("/bin/zsh", ["-ilc", "echo $PATH"], { timeout: 5000 }).toString().trim().split("\n").pop(); } catch {}
+// Claude Code's installer uses ~/.local/bin, which apps opened from the Dock don't see; add the usual places explicitly.
+PATHENV = [path.join(os.homedir(), ".local", "bin"), path.join(os.homedir(), ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin", PATHENV].join(":");
 const env = (extra = {}) => ({ ...process.env, PATH: PATHENV, ...extra });
 
 function copyMissing(src, dst) {  // first run installs the workspace; later runs only add new template files, never overwrite the user's
