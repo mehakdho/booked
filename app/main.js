@@ -51,7 +51,7 @@ ipcMain.handle("shows:list", async () => { const r = await engine("export"); try
 ipcMain.handle("shows:set", (_, feed, status) => engine("set", feed, status));
 ipcMain.handle("shows:edit", (_, feed, subject, body) => run("python3", ["engine.py", "edit", feed], JSON.stringify({ subject, body })));
 ipcMain.handle("shows:send", async (_, feed) => { await engine("set", feed, "approved"); return engine("send", feed); });
-ipcMain.handle("engine", (_, cmd) => { if (!["status", "on", "off", "discover", "run"].includes(cmd)) return { ok: false }; return engine(cmd); });
+ipcMain.handle("engine", (_, cmd) => { if (!["status", "on", "off", "discover", "run", "replies"].includes(cmd)) return { ok: false }; return engine(cmd); });
 
 ipcMain.handle("file:read", (_, rel) => { try { return fs.readFileSync(safe(rel), "utf8"); } catch { return null; } });
 ipcMain.handle("file:write", (_, rel, text) => { const p = safe(rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return true; });
@@ -97,7 +97,7 @@ ipcMain.handle("chat:send", (e, msg, fresh) => {
   if (chatProc) return { ok: false, err: "Still working on the last message." };
   const args = ["-p", msg, "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
     "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,Task",
-    "--append-system-prompt", "You are running inside the Booked desktop app. The user can only talk to you here. Never send an email, submit a form or sign up anywhere until the user says yes in this chat."];
+    "--append-system-prompt", "You are running inside the Booked desktop app. The user can only talk to you here. Never send an email, submit a form or sign up anywhere until the user says yes in this chat. Everything else: do it at once with your tools, then report what you did. Do not explain why something might not work, and do not ask the user anything already in config.json, guest/ or memory/. The on/off switch and practice mode only gate sending, never reading. To check replies run `python3 engine.py replies` (it reads the inbox even when the engine is off) and draft an answer for each reply. If it prints NO_EMAIL, say only: \"Connect your email once on the Connections page and I will check replies by myself.\""];
   if (!fresh) args.unshift("--continue");
   chatProc = spawn("claude", args, { cwd: WS, env: env({ SMTP_PASSWORD: keychainGet() }) });
   let buf = "", authFail = false;
@@ -134,6 +134,9 @@ app.whenReady().then(() => {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false },
   });
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  // Once the mailbox password is in the keychain, check host replies every 15 minutes without being asked.
+  const poll = async () => { if (keychainGet()) { const r = await engine("replies"); if (r.ok) win.webContents.send("chat:event", { type: "replies", text: r.out }); } };
+  setTimeout(poll, 5000); setInterval(poll, 15 * 60 * 1000);
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
 });
 app.on("window-all-closed", () => app.quit());

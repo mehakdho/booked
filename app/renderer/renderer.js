@@ -40,6 +40,7 @@ B.chat.on((ev) => {
   else if (ev.type === "error") bubble("err", ev.text);
   else if (ev.type === "login") { log.append(signIn(ev.text)); log.scrollTop = 1e9; }
   else if (ev.type === "login-ok") { for (const c of document.querySelectorAll(".signin")) c.remove(); bubble("", "✓ You're signed in to Claude for a year. Ask me anything."); foot(); if (page === "connections") render(); }
+  else if (ev.type === "replies") { if (["inbox", "studio", "pipeline", "results"].includes(page)) render(); }
   else if (ev.type === "done") done();
 });
 sendBtn.onclick = () => ask(box.value);
@@ -150,7 +151,12 @@ view.pitches = (m) => {
 view.inbox = (m) => {
   const list = shows.filter((s) => s.status === "replied");
   m.append(h(`<div><h1>Inbox</h1><p class="sub">Hosts who replied. Booked drafts the answer, and you approve it.</p><button id="check">Check for new replies</button></div>`));
-  $("#check", m).onclick = () => ask("/replies");
+  $("#check", m).onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Checking your inbox…";
+    const r = await B.engine("replies");
+    if (/NO_EMAIL/.test(r.out)) { go("connections"); return; }
+    if (/^[1-9]/.test(r.out)) ask("Draft an answer to each new host reply. Here they are:\n" + r.out); else render();
+  };
   if (!list.length) return m.append(h(`<p class="empty">No replies yet. Hosts usually answer within 1–2 weeks.</p>`));
   for (const s of list) {
     const c = h(`<div class="card" style="margin-top:12px"><b>${esc(s.name)}</b><span class="small">${esc(s.host)} · ${esc(s.email)} · replied ${day(s.replied_at)}</span>
@@ -244,7 +250,7 @@ view.connections = async (m) => {
   $("#save", f).onclick = async () => {
     const c = await B.config.get(); c.sender = { ...c.sender, name: $("#nm", f).value.trim(), role: $("#rl", f).value.trim(), email: $("#em", f).value.trim(), smtp_host: $("#sh", f).value.trim(), smtp_port: 587, imap_host: $("#ih", f).value.trim() };
     await B.config.set(c); let msg = "Saved.";
-    if ($("#pw", f).value) { msg = (await B.key.set($("#pw", f).value)) ? "Saved, password in keychain." : "Saved, but the keychain refused the password."; $("#pw", f).value = ""; }
+    if ($("#pw", f).value) { msg = (await B.key.set($("#pw", f).value)) ? "Saved. Booked now checks your replies every 15 minutes by itself." : "Saved, but the keychain refused the password."; $("#pw", f).value = ""; B.engine("replies"); }
     $("#out", f).textContent = msg; foot();
   };
   $("#save2", f).onclick = async () => { const c = await B.config.get(); c.dry_run = $("#dry", f).checked; c.daily_cap = +$("#cap", f).value; c.followup_after_days = +$("#fu", f).value; await B.config.set(c); $("#out2", f).textContent = "Saved."; foot(); };

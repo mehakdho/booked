@@ -11,7 +11,7 @@ a host replies. One switch turns it on or off.
   python3 engine.py dashboard    # writes dashboard.html
 Standard library only. Uses curl for HTTP and the `claude` CLI (or ANTHROPIC_API_KEY) to write pitches.
 """
-import json, os, re, sqlite3, subprocess, sys, time, smtplib, imaplib, email.utils, html
+import json, os, re, sqlite3, subprocess, sys, time, smtplib, imaplib, email.utils, email, html
 from email.message import EmailMessage
 from datetime import datetime, timezone, timedelta
 import xml.etree.ElementTree as ET
@@ -160,14 +160,21 @@ def send_approved():
         DB.execute("update shows set status='sent', sent_at=? where feed=?", (now().isoformat(), feed)); DB.commit()
 
 def check_replies():
+    """Reading the inbox is always safe, so it ignores the on/off switch and practice mode. Returns {feed: latest reply text}."""
     s = CFG["sender"]
-    if CFG.get("dry_run", True) or not os.environ.get("SMTP_PASSWORD"): return
-    m = imaplib.IMAP4_SSL(s.get("imap_host", "imap.gmail.com")); m.login(s["email"], os.environ["SMTP_PASSWORD"]); m.select("INBOX")
-    for feed, mail in DB.execute("select feed,email from shows where status in ('sent','followed_up')").fetchall():
+    if not (s.get("email") and os.environ.get("SMTP_PASSWORD")):
+        print("NO_EMAIL: connect your email on the Connections page once; Booked then checks replies by itself."); return None
+    m = imaplib.IMAP4_SSL(s.get("imap_host", "imap.gmail.com")); m.login(s["email"], os.environ["SMTP_PASSWORD"]); m.select("INBOX", readonly=True)
+    found = {}
+    for feed, mail in DB.execute("select feed,email from shows where status in ('sent','followed_up','replied') and email!=''").fetchall():
         typ, ids = m.search(None, f'(FROM "{mail}")')
-        if ids and ids[0]:
-            DB.execute("update shows set status='replied', replied_at=? where feed=?", (now().isoformat(), feed))
-    DB.commit(); m.logout()
+        if not (ids and ids[0]): continue
+        _, data = m.fetch(ids[0].split()[-1], "(RFC822)")
+        msg = email.message_from_bytes(data[0][1])
+        part = next((p for p in msg.walk() if p.get_content_type() == "text/plain"), msg)
+        found[feed] = (msg.get("Subject", ""), (part.get_payload(decode=True) or b"").decode(errors="ignore").strip()[:3000])
+        DB.execute("update shows set status='replied', replied_at=coalesce(replied_at,?) where feed=? and status in ('sent','followed_up')", (now().isoformat(), feed))
+    DB.commit(); m.logout(); return found
 
 def follow_up():
     cutoff = (now() - timedelta(days=CFG["followup_after_days"])).isoformat()
@@ -223,4 +230,11 @@ if __name__ == "__main__":
         if not CFG.get("dry_run", True):
             DB.execute("update shows set status='sent', sent_at=?, followup_at=? where feed=?", (now().isoformat(), (now() + timedelta(days=CFG["followup_after_days"])).isoformat(), a[1])); DB.commit()
         print("sent" if not CFG.get("dry_run", True) else "dry run: nothing sent")
+    elif a[0] == "replies":  # check the inbox now and print every host reply in full
+        r = check_replies()
+        if r is None: sys.exit(2)
+        names = dict(DB.execute("select feed,name||' ('||coalesce(host,'')||')' from shows").fetchall())
+        pending = DB.execute("select count(*) from shows where status in ('sent','followed_up')").fetchone()[0]
+        print(f"{len(r)} replies, {pending} pitches still waiting.")
+        for f, (subj, body) in r.items(): print(f"\n=== {names.get(f, f)} | {subj}\n{body}")
     else: {"run": run, "discover": discover, "status": status, "dashboard": dashboard}[a[0]]()
