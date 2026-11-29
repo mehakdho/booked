@@ -1,0 +1,109 @@
+// Booked: desktop shell. Claude Code runs inside the user's workspace (~/Documents/Booked); the engine is Python stdlib.
+const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { spawn, execFileSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+
+const WS = process.env.BOOKED_WS || path.join(os.homedir(), "Documents", "Booked");  // BOOKED_WS: test workspaces
+const TEMPLATE = app.isPackaged ? path.join(process.resourcesPath, "workspace") : path.join(__dirname, "..", "workspace");
+const KEY = { service: "booked", account: "smtp" };
+let win, chatProc = null;
+
+// GUI apps on macOS don't get the shell PATH, so ask a login shell once.
+let PATHENV = process.env.PATH;
+try { PATHENV = execFileSync("/bin/zsh", ["-lc", "echo $PATH"]).toString().trim(); } catch {}
+const env = (extra = {}) => ({ ...process.env, PATH: PATHENV, ...extra });
+
+function copyMissing(src, dst) {  // first run installs the workspace; later runs only add new template files, never overwrite the user's
+  fs.mkdirSync(dst, { recursive: true });
+  for (const f of fs.readdirSync(src)) {
+    if (f === "engine.db") continue;
+    const s = path.join(src, f), d = path.join(dst, f);
+    if (fs.statSync(s).isDirectory()) copyMissing(s, d);
+    else if (!fs.existsSync(d) || f === "engine.py" || (s.includes(`${path.sep}.claude${path.sep}`))) fs.copyFileSync(s, d);
+  }
+}
+
+function keychainGet() {
+  try { return execFileSync("security", ["find-generic-password", "-s", KEY.service, "-a", KEY.account, "-w"]).toString().trim(); }
+  catch { return ""; }
+}
+
+function run(cmd, args, input) {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { cwd: WS, env: env({ SMTP_PASSWORD: keychainGet() }) });
+    let out = "", err = "";
+    p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (err += d));
+    p.on("error", (e) => resolve({ ok: false, out: "", err: String(e) }));
+    p.on("close", (code) => resolve({ ok: code === 0, out, err }));
+    if (input) { p.stdin.write(input); } p.stdin.end();
+  });
+}
+const engine = (...a) => run("python3", ["engine.py", ...a]);
+const safe = (rel) => { const p = path.resolve(WS, rel); if (p !== WS && !p.startsWith(WS + path.sep)) throw new Error("outside workspace"); return p; };
+
+ipcMain.handle("ws:path", () => WS);
+ipcMain.handle("shows:list", async () => { const r = await engine("export"); try { return JSON.parse(r.out); } catch { return []; } });
+ipcMain.handle("shows:set", (_, feed, status) => engine("set", feed, status));
+ipcMain.handle("shows:edit", (_, feed, subject, body) => run("python3", ["engine.py", "edit", feed], JSON.stringify({ subject, body })));
+ipcMain.handle("shows:send", async (_, feed) => { await engine("set", feed, "approved"); return engine("send", feed); });
+ipcMain.handle("engine", (_, cmd) => { if (!["status", "on", "off", "discover", "run"].includes(cmd)) return { ok: false }; return engine(cmd); });
+
+ipcMain.handle("file:read", (_, rel) => { try { return fs.readFileSync(safe(rel), "utf8"); } catch { return null; } });
+ipcMain.handle("file:write", (_, rel, text) => { const p = safe(rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return true; });
+ipcMain.handle("dir:list", (_, rel) => { try { return fs.readdirSync(safe(rel)).filter((f) => !f.startsWith(".")); } catch { return []; } });
+ipcMain.handle("config:get", () => JSON.parse(fs.readFileSync(path.join(WS, "config.json"), "utf8")));
+ipcMain.handle("config:set", (_, cfg) => { fs.writeFileSync(path.join(WS, "config.json"), JSON.stringify(cfg, null, 2)); return true; });
+ipcMain.handle("key:set", (_, pw) => {
+  try { execFileSync("security", ["add-generic-password", "-U", "-s", KEY.service, "-a", KEY.account, "-w", pw]); return true; } catch { return false; }
+});
+ipcMain.handle("key:has", () => !!keychainGet());
+ipcMain.handle("claude:check", async () => { const r = await run("claude", ["--version"]); return r.ok ? r.out.trim() : ""; });
+ipcMain.handle("open", (_, target) => { if (/^https?:\/\//.test(target)) shell.openExternal(target); else shell.openPath(safe(target)); });
+
+// Chat: one Claude Code turn per message, continuing the workspace conversation. Streams text and tool activity.
+ipcMain.handle("chat:send", (e, msg, fresh) => {
+  if (chatProc) return { ok: false, err: "Still working on the last message." };
+  const args = ["-p", msg, "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
+    "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,Task",
+    "--append-system-prompt", "You are running inside the Booked desktop app. The user can only talk to you here. Never send an email, submit a form or sign up anywhere until the user says yes in this chat."];
+  if (!fresh) args.unshift("--continue");
+  chatProc = spawn("claude", args, { cwd: WS, env: env({ SMTP_PASSWORD: keychainGet() }) });
+  let buf = "";
+  const emit = (type, text) => e.sender.send("chat:event", { type, text });
+  chatProc.stdout.on("data", (d) => {
+    buf += d; let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try {
+        const ev = JSON.parse(line);
+        if (ev.type === "assistant") for (const c of ev.message.content || []) {
+          if (c.type === "text") emit("text", c.text);
+          if (c.type === "tool_use") emit("tool", c.name + (c.input?.command ? ": " + c.input.command.slice(0, 80) : c.input?.file_path ? ": " + path.basename(c.input.file_path) : ""));
+        }
+        if (ev.type === "result" && ev.is_error) emit("error", ev.result || "error");
+      } catch {}
+    }
+  });
+  let err = "";
+  chatProc.stderr.on("data", (d) => (err += d));
+  chatProc.on("error", () => emit("error", "Claude Code isn't installed. Install it from https://claude.com/claude-code, then sign in."));
+  chatProc.on("close", () => {
+    if (/auth|login|expired/i.test(err + buf)) emit("error", "Claude needs you to sign in once: open Terminal, run  claude  and type  /login");
+    chatProc = null; emit("done", "");
+  });
+  return { ok: true };
+});
+ipcMain.handle("chat:stop", () => { if (chatProc) chatProc.kill(); return true; });
+
+app.whenReady().then(() => {
+  copyMissing(TEMPLATE, WS);
+  win = new BrowserWindow({
+    width: 1320, height: 860, minWidth: 900, minHeight: 600, titleBarStyle: "hiddenInset", backgroundColor: "#f6f5f1",
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false },
+  });
+  win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
+});
+app.on("window-all-closed", () => app.quit());

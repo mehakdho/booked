@@ -1,0 +1,239 @@
+// Booked renderer: 9 pages over the workspace, plus Claude chat in the Studio.
+const B = window.booked;
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const day = (s) => (s || "").slice(0, 10);
+const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+
+const STAGES = [["found", "Found"], ["queued", "Pitch drafted"], ["approved", "Approved"], ["sent", "Sent"], ["followed_up", "Followed up"], ["replied", "Replied"], ["booked", "Booked"], ["recorded", "Recorded"], ["live", "Live"]];
+const PAGES = [
+  ["studio", "Booking studio"], ["pipeline", "Pipeline"], ["shows", "Shows"], ["pitches", "Pitches"], ["inbox", "Inbox"],
+  ["platforms", "Platforms"], ["brain", "Guest Brain"], ["results", "Results"], ["connections", "Connections"],
+];
+let page = "studio", shows = [];
+
+// ---------- chat (lives across page switches) ----------
+const chat = h(`<div class="chat"><div class="log"></div>
+  <div class="quick"></div>
+  <div class="composer"><textarea placeholder="Ask Booked… e.g. pitch 4 more shows"></textarea>
+  <div style="display:flex;flex-direction:column;gap:6px"><button class="primary">Send</button><button class="stop" hidden>Stop</button></div></div></div>`);
+const log = $(".log", chat), box = $("textarea", chat), sendBtn = $(".primary", chat), stopBtn = $(".stop", chat);
+let fresh = true, working = false, cur = null;
+const QUICK = ["/continue", "Set me up", "Find shows", "Draft 4 pitches", "Check replies", "Follow-ups due", "Write my platform profiles", "/done"];
+for (const q of QUICK) { const b = h(`<button>${q}</button>`); b.onclick = () => ask(q === "Set me up" ? "/start" : q); $(".quick", chat).append(b); }
+function bubble(cls, text) { const d = h(`<div class="msg ${cls}"></div>`); d.textContent = text; log.append(d); log.scrollTop = 1e9; return d; }
+bubble("", "Hi, I'm Booked, your podcast booking department. New here? Press “Set me up” and I'll ask you about 17 questions to learn what makes you worth booking. Nothing is ever sent without your yes.");
+async function ask(text) {
+  if (!text.trim() || working) return;
+  if (page !== "studio") go("studio");
+  bubble("me", text); box.value = ""; working = true; sendBtn.disabled = true; stopBtn.hidden = false; cur = null;
+  const thinking = bubble("tool", "Working…");
+  const r = await B.chat.send(text, fresh); fresh = false;
+  if (!r.ok) { thinking.textContent = r.err; done(); }
+}
+function done() { working = false; sendBtn.disabled = false; stopBtn.hidden = true; refresh(); }
+B.chat.on((ev) => {
+  const t = log.lastElementChild; if (t && t.textContent === "Working…") t.remove();
+  if (ev.type === "text") { cur = bubble("", ev.text); }
+  else if (ev.type === "tool") bubble("tool", "↳ " + ev.text);
+  else if (ev.type === "error") bubble("err", ev.text);
+  else if (ev.type === "done") done();
+});
+sendBtn.onclick = () => ask(box.value);
+stopBtn.onclick = () => B.chat.stop();
+box.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(box.value); } };
+
+// ---------- shell ----------
+function counts() { const c = {}; for (const s of shows) c[s.status] = (c[s.status] || 0) + 1; return c; }
+function nav() {
+  const c = counts(), badge = { pitches: (c.queued || 0) + (c.approved || 0), inbox: c.replied || 0 };
+  $("#nav").innerHTML = PAGES.map(([id, label]) => `<a data-p="${id}" class="${id === page ? "on" : ""}">${label}${badge[id] ? `<span class="n">${badge[id]}</span>` : ""}</a>`).join("");
+  for (const a of document.querySelectorAll("#nav a")) a.onclick = () => go(a.dataset.p);
+}
+async function foot() {
+  const [cfg, claude, key] = await Promise.all([B.config.get(), B.claudeCheck(), B.key.has()]);
+  $("#foot").innerHTML = `<div><span class="dot ${claude ? "on" : ""}"></span>Claude ${claude ? "ready" : "not found"}</div>
+   <div><span class="dot ${key && cfg.sender?.email ? "on" : ""}"></span>${esc(cfg.sender?.email || "No sender yet")}</div>
+   <div><span class="dot ${cfg.dry_run ? "" : "on"}"></span>${cfg.dry_run ? "Practice mode (nothing sends)" : "Live sending"}</div>`;
+}
+async function refresh() { shows = await B.shows.list(); nav(); render(); foot(); }
+function go(p) { page = p; nav(); render(); }
+
+const view = {};
+function render() { const m = $("#main"); m.innerHTML = ""; view[page](m); }
+
+// ---------- pages ----------
+view.studio = (m) => {
+  const c = counts(), due = shows.filter((s) => s.status === "sent" && s.followup_at && s.followup_at <= new Date().toISOString());
+  const left = h(`<div style="overflow:auto"><h1>Booking studio</h1><p class="sub">Today at a glance. Ask anything on the right.</p>
+   <div class="cards">${[["Pitched", (c.sent || 0) + (c.followed_up || 0) + (c.replied || 0) + (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Replies", c.replied || 0], ["Booked", (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Waiting for you", (c.queued || 0)]]
+     .map(([k, v]) => `<div class="card stat"><b>${v}</b><span>${k}</span></div>`).join("")}</div>
+   <h2>Briefing</h2><ul class="briefing">
+     ${c.replied ? `<li><b>${c.replied}</b> host repl${c.replied > 1 ? "ies" : "y"} waiting: open Inbox.</li>` : ""}
+     ${due.length ? `<li><b>${due.length}</b> follow-up${due.length > 1 ? "s" : ""} due.</li>` : ""}
+     ${c.queued ? `<li><b>${c.queued}</b> pitch${c.queued > 1 ? "es" : ""} need your approval.</li>` : ""}
+     ${c.found ? `<li><b>${c.found}</b> researched shows ready to pitch.</li>` : ""}
+     ${!shows.length ? `<li>No shows yet. Press <b>Set me up</b>, then <b>Find shows</b>.</li>` : ""}
+   </ul></div>`);
+  const wrap = h(`<div class="studio"></div>`); wrap.append(left, chat); m.append(wrap); log.scrollTop = 1e9;
+};
+
+view.pipeline = (m) => {
+  m.append(h(`<div><h1>Pipeline</h1><p class="sub">Every show from first find to live episode.</p></div>`));
+  const k = h(`<div class="kanban"></div>`);
+  for (const [st, label] of STAGES) {
+    const list = shows.filter((s) => s.status === st);
+    k.append(h(`<div class="col"><h3>${label}<span>${list.length}</span></h3>${list.slice(0, 40).map((s) => `<div class="card"><b>${esc(s.name).slice(0, 60)}</b><span class="small">${esc(s.host).slice(0, 50)}</span>${s.pitch_subject ? `<span class="small">“${esc(s.pitch_subject)}”</span>` : ""}</div>`).join("")}</div>`));
+  }
+  m.append(k);
+};
+
+view.shows = (m) => {
+  const list = shows.filter((s) => s.status === "found");
+  m.append(h(`<div><h1>Shows</h1><p class="sub">${list.length} active shows that interview guests and publish a contact email, best fit first.</p>
+   <div class="row" style="margin-bottom:14px"><button class="primary" id="find">Find more shows</button><button id="pitch4">Draft pitches for the top 4</button></div></div>`));
+  $("#find", m).onclick = () => ask("/find-shows");
+  $("#pitch4", m).onclick = () => ask("/pitch 4");
+  if (!list.length) return m.append(h(`<p class="empty">No shows yet. Press “Find more shows”.</p>`));
+  const t = h(`<table><thead><tr><th>Show</th><th>Latest episode</th><th>Guests</th><th>Score</th><th></th></tr></thead><tbody></tbody></table>`);
+  for (const s of list) {
+    let recent = []; try { recent = JSON.parse(s.recent || "[]"); } catch {}
+    const tr = h(`<tr><td><b>${esc(s.name)}</b><small>${esc(s.host)} · ${esc(s.email)}</small></td><td>${esc(recent[0]?.t || "")}<small>${day(s.last_ep)}</small></td><td>${Math.round((s.guest_ratio || 0) * 100)}%</td><td>${Math.round(s.score || 0)}</td><td><button>Pitch</button></td></tr>`);
+    $("button", tr).onclick = () => ask(`Research and draft a pitch for the show "${s.name}" (feed ${s.feed}).`);
+    $("tbody", t).append(tr);
+  }
+  m.append(t);
+};
+
+view.pitches = (m) => {
+  const list = shows.filter((s) => ["queued", "approved"].includes(s.status));
+  m.append(h(`<div><h1>Pitches</h1><p class="sub">Edit anything, then approve and send. Each send asks you to confirm first.</p></div>`));
+  if (!list.length) return m.append(h(`<p class="empty">No pitches waiting. Go to Shows and press “Draft pitches”.</p>`));
+  const grid = h(`<div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(380px,1fr))"></div>`);
+  for (const s of list) {
+    const c = h(`<div class="card pitch"><div class="row" style="justify-content:space-between"><b>${esc(s.name).slice(0, 70)}</b><span class="pill ${s.status}">${s.status}</span></div>
+      <span class="small">To: ${esc(s.email)}</span>
+      <label>Subject</label><input class="subj"><label>Email</label><textarea class="body"></textarea>
+      <div class="row"><button class="save">Save</button><button class="better">Ask Booked to improve</button><button class="danger skip">Skip show</button><span style="flex:1"></span><button class="primary send">Send…</button></div>
+      <div class="confirm" hidden><p>Send this pitch to <b>${esc(s.email)}</b> now?</p><div class="row"><button class="primary yes">Yes, send it</button><button class="no">Cancel</button></div></div>
+      <span class="small out"></span></div>`);
+    $(".subj", c).value = s.pitch_subject || ""; $(".body", c).value = s.pitch_body || "";
+    const save = () => B.shows.edit(s.feed, $(".subj", c).value, $(".body", c).value);
+    $(".save", c).onclick = async () => { await save(); $(".out", c).textContent = "Saved."; };
+    $(".better", c).onclick = async () => { await save(); ask(`Run the quality gate on the pitch for "${s.name}" (feed ${s.feed}) and improve it. Show me the new version before saving.`); };
+    $(".skip", c).onclick = async () => { await B.shows.set(s.feed, "declined"); refresh(); };
+    $(".send", c).onclick = () => { $(".confirm", c).hidden = false; };
+    $(".no", c).onclick = () => { $(".confirm", c).hidden = true; };
+    $(".yes", c).onclick = async () => { await save(); const r = await B.shows.send(s.feed); $(".out", c).textContent = (r.out || r.err).trim(); refresh(); };
+    grid.append(c);
+  }
+  m.append(grid);
+};
+
+view.inbox = (m) => {
+  const list = shows.filter((s) => s.status === "replied");
+  m.append(h(`<div><h1>Inbox</h1><p class="sub">Hosts who replied. Booked drafts the answer, and you approve it.</p><button id="check">Check for new replies</button></div>`));
+  $("#check", m).onclick = () => ask("/replies");
+  if (!list.length) return m.append(h(`<p class="empty">No replies yet. Hosts usually answer within 1–2 weeks.</p>`));
+  for (const s of list) {
+    const c = h(`<div class="card" style="margin-top:12px"><b>${esc(s.name)}</b><span class="small">${esc(s.host)} · ${esc(s.email)} · replied ${day(s.replied_at)}</span>
+      <p class="small">Your pitch: “${esc(s.pitch_subject)}”</p>
+      <div class="row"><button class="primary draft">Draft my answer</button><button class="book">Mark booked</button><button class="danger no">Mark declined</button></div></div>`);
+    $(".draft", c).onclick = () => ask(`${s.host} from "${s.name}" replied to my pitch. Read the reply (ask me to paste it if you can't reach the inbox) and draft an answer.`);
+    $(".book", c).onclick = async () => { await B.shows.set(s.feed, "booked"); refresh(); };
+    $(".no", c).onclick = async () => { await B.shows.set(s.feed, "declined"); refresh(); };
+    m.append(c);
+  }
+};
+
+view.platforms = async (m) => {
+  const plats = JSON.parse((await B.file.read("platforms/platforms.json")) || "[]");
+  let state = {}; try { state = JSON.parse((await B.file.read("platforms/state.json")) || "{}"); } catch {}
+  const profiles = await B.file.read("platforms/profiles.md");
+  m.append(h(`<div><h1>Platforms</h1><p class="sub">Guest-booking sites where hosts find you. Booked writes your profile text; you sign up and paste it (sites ban automated sign-ups).</p>
+   <button class="primary" id="write">${profiles ? "Rewrite" : "Write"} my profiles</button>${profiles ? ` <button id="openp">Open profile text</button>` : ""}</div>`));
+  $("#write", m).onclick = () => ask("/platforms");
+  if (profiles) $("#openp", m).onclick = () => B.open("platforms/profiles.md");
+  const g = h(`<div class="cards" style="margin-top:16px"></div>`);
+  for (const p of plats) {
+    const c = h(`<div class="card"><b>${esc(p.name)}</b><p class="small">${esc(p.gets)}</p><p class="small">Invites: ${esc(p.how)}</p>${p.note ? `<p class="small">⚑ ${esc(p.note)}</p>` : ""}
+      <div class="row"><button class="go">Open site</button><label class="check"><input type="checkbox"> Profile live</label></div></div>`);
+    const cb = $("input", c); cb.checked = !!state[p.id];
+    cb.onchange = async () => { state[p.id] = cb.checked; await B.file.write("platforms/state.json", JSON.stringify(state, null, 1)); };
+    $(".go", c).onclick = () => B.open(p.url);
+    g.append(c);
+  }
+  m.append(g);
+};
+
+view.brain = async (m) => {
+  const files = (await B.file.list("guest")).filter((f) => f.endsWith(".md"));
+  m.append(h(`<div><h1>Guest Brain</h1><p class="sub">Everything Booked knows about you. Every pitch is built only from these files, so edit them freely.</p>
+   <div class="row" style="margin-bottom:14px"><button class="primary" id="guide">${files.length ? "Re-run" : "Start"} the Booking Guide</button><button id="page">Build my guest page</button></div></div>`));
+  $("#guide", m).onclick = () => ask("/start");
+  $("#page", m).onclick = () => ask("/guest-page");
+  if (!files.length) return m.append(h(`<p class="empty">Empty for now. The Booking Guide fills this in.</p>`));
+  const sp = h(`<div class="split"><div class="files"></div><div><textarea style="min-height:60vh"></textarea><div class="row" style="margin-top:8px"><button class="primary save">Save</button><span class="small out"></span></div></div></div>`);
+  const ta = $("textarea", sp); let curf = null;
+  const open = async (f) => { curf = f; ta.value = (await B.file.read("guest/" + f)) || ""; for (const a of sp.querySelectorAll(".files a")) a.classList.toggle("on", a.dataset.f === f); };
+  for (const f of files) { const a = h(`<a data-f="${esc(f)}">${esc(f.replace(".md", ""))}</a>`); a.onclick = () => open(f); $(".files", sp).append(a); }
+  $(".save", sp).onclick = async () => { await B.file.write("guest/" + curf, ta.value); $(".out", sp).textContent = "Saved."; };
+  m.append(sp); open(files.includes("proof.md") ? "proof.md" : files[0]);
+};
+
+view.results = (m) => {
+  const list = shows.filter((s) => ["booked", "recorded", "live"].includes(s.status));
+  const c = counts(), pitched = shows.filter((s) => !["found", "queued", "approved"].includes(s.status)).length;
+  m.append(h(`<div><h1>Results</h1><p class="sub">Reply rate ${pitched ? Math.round(((c.replied || 0) + list.length) / pitched * 100) : 0}% across ${pitched} pitches. ${list.length} booked so far.</p><button id="rev">Run weekly review</button></div>`));
+  $("#rev", m).onclick = () => ask("/review");
+  if (!list.length) return m.append(h(`<p class="empty">Booked, recorded and live episodes appear here.</p>`));
+  const t = h(`<table style="margin-top:14px"><thead><tr><th>Show</th><th>Stage</th><th></th></tr></thead><tbody></tbody></table>`);
+  for (const s of list) {
+    const next = { booked: "recorded", recorded: "live" }[s.status];
+    const tr = h(`<tr><td><b>${esc(s.name)}</b><small>${esc(s.host)}</small></td><td><span class="pill ${s.status}">${s.status}</span></td>
+      <td class="row"><button class="prep">Prep sheet</button><button class="promo">Promo kit</button>${next ? `<button class="adv">Mark ${next}</button>` : ""}</td></tr>`);
+    $(".prep", tr).onclick = () => ask(`/prep ${s.name}`);
+    $(".promo", tr).onclick = () => ask(`/promo ${s.name}`);
+    if (next) $(".adv", tr).onclick = async () => { await B.shows.set(s.feed, next); refresh(); };
+    $("tbody", t).append(tr);
+  }
+  m.append(t);
+};
+
+view.connections = async (m) => {
+  const [cfg, claude, hasKey, ws] = await Promise.all([B.config.get(), B.claudeCheck(), B.key.has(), B.wsPath()]);
+  const s = cfg.sender || {};
+  const PRESETS = { "Gmail / Google Workspace": ["smtp.gmail.com", "imap.gmail.com"], "Outlook / Microsoft 365": ["smtp.office365.com", "outlook.office365.com"], "GoDaddy": ["smtpout.secureserver.net", "imap.secureserver.net"], "Zoho": ["smtp.zoho.com", "imap.zoho.com"] };
+  const f = h(`<div><h1>Connections</h1><p class="sub">Where pitches send from, and the switches.</p>
+   <div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">
+    <div class="card"><b>Claude</b><p class="small">${claude ? "Claude Code " + esc(claude) + " is installed. If chat says to sign in, open Terminal, run <code>claude</code> and type <code>/login</code>." : "Claude Code isn't installed. Get it from claude.com/claude-code, then sign in."}</p></div>
+    <div class="card"><b>Sending email</b>
+      <label>Your name</label><input id="nm"><label>Signature line (company or role)</label><input id="rl"><label>Email address</label><input id="em">
+      <label>Provider</label><select id="pv"><option value="">Choose…</option>${Object.keys(PRESETS).map((k) => `<option>${k}</option>`).join("")}<option value="custom">Other (enter servers)</option></select>
+      <label>SMTP server</label><input id="sh"><label>IMAP server</label><input id="ih">
+      <label>Password ${hasKey ? "(saved in your Mac keychain)" : ""}</label><input id="pw" type="password" placeholder="${hasKey ? "•••••••• saved; type to replace" : "Mailbox or app password"}">
+      <p class="small">Stored only in this Mac's keychain, never in a file or in chat. Gmail needs an app password.</p>
+      <div class="row"><button class="primary" id="save">Save</button><span class="small" id="out"></span></div></div>
+    <div class="card"><b>Switches</b>
+      <label class="check"><input type="checkbox" id="dry"> Practice mode (nothing is really sent)</label>
+      <label>Most emails per day</label><input id="cap" type="number" min="1" max="30">
+      <label>Follow up after (days)</label><input id="fu" type="number" min="2" max="21">
+      <div class="row" style="margin-top:10px"><button id="save2" class="primary">Save</button><span class="small" id="out2"></span></div>
+      <p class="small" style="margin-top:14px">Workspace: ${esc(ws)} <button id="ows">Open</button></p></div>
+   </div></div>`);
+  $("#nm", f).value = s.name || ""; $("#rl", f).value = s.role || ""; $("#em", f).value = s.email || ""; $("#sh", f).value = s.smtp_host || ""; $("#ih", f).value = s.imap_host || "";
+  $("#pv", f).onchange = (e) => { const p = PRESETS[e.target.value]; if (p) { $("#sh", f).value = p[0]; $("#ih", f).value = p[1]; } };
+  $("#dry", f).checked = cfg.dry_run !== false; $("#cap", f).value = cfg.daily_cap || 8; $("#fu", f).value = cfg.followup_after_days || 6;
+  $("#save", f).onclick = async () => {
+    const c = await B.config.get(); c.sender = { ...c.sender, name: $("#nm", f).value.trim(), role: $("#rl", f).value.trim(), email: $("#em", f).value.trim(), smtp_host: $("#sh", f).value.trim(), smtp_port: 587, imap_host: $("#ih", f).value.trim() };
+    await B.config.set(c); let msg = "Saved.";
+    if ($("#pw", f).value) { msg = (await B.key.set($("#pw", f).value)) ? "Saved, password in keychain." : "Saved, but the keychain refused the password."; $("#pw", f).value = ""; }
+    $("#out", f).textContent = msg; foot();
+  };
+  $("#save2", f).onclick = async () => { const c = await B.config.get(); c.dry_run = $("#dry", f).checked; c.daily_cap = +$("#cap", f).value; c.followup_after_days = +$("#fu", f).value; await B.config.set(c); $("#out2", f).textContent = "Saved."; foot(); };
+  $("#ows", f).onclick = () => B.open(".");
+  m.append(f);
+};
+
+refresh();
+setInterval(() => { if (!working && ["studio", "pipeline", "inbox", "results"].includes(page)) refresh(); }, 60000);  // never re-render while the user is editing
