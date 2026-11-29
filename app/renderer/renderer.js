@@ -22,6 +22,7 @@ let fresh = true, working = false, cur = null;
 const QUICK = ["/continue", "Set me up", "Find shows", "Draft 4 pitches", "Check replies", "Follow-ups due", "Write my platform profiles", "/done"];
 for (const q of QUICK) { const b = h(`<button>${q}</button>`); b.onclick = () => ask(q === "Set me up" ? "/start" : q); $(".quick", chat).append(b); }
 function bubble(cls, text) { const d = h(`<div class="msg ${cls}"></div>`); d.textContent = text; log.append(d); log.scrollTop = 1e9; return d; }
+B.claude.hasToken().then((t) => { if (!t) log.append(signIn("First, connect Booked to your Claude account.")); });
 bubble("", "Hi, I'm Booked, your podcast booking department. New here? Press “Set me up” and I'll ask you about 17 questions to learn what makes you worth booking. Nothing is ever sent without your yes.");
 async function ask(text) {
   if (!text.trim() || working) return;
@@ -37,11 +38,26 @@ B.chat.on((ev) => {
   if (ev.type === "text") { cur = bubble("", ev.text); }
   else if (ev.type === "tool") bubble("tool", "↳ " + ev.text);
   else if (ev.type === "error") bubble("err", ev.text);
+  else if (ev.type === "login") { log.append(signIn(ev.text)); log.scrollTop = 1e9; }
   else if (ev.type === "done") done();
 });
 sendBtn.onclick = () => ask(box.value);
 stopBtn.onclick = () => B.chat.stop();
 box.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(box.value); } };
+
+// One sign-in card, used in chat and on Connections: opens Terminal on `claude setup-token`, then takes the pasted token.
+function signIn(note) {
+  const c = h(`<div class="card" style="max-width:520px"><b>Sign in to Claude</b><p class="small">${esc(note || "")} 1. Press the button: Terminal opens and your browser asks you to approve. 2. Copy the token it prints (starts with sk-ant-). 3. Paste it here. It's kept in your Mac's keychain and lasts a year.</p>
+    <div class="row"><button class="primary go">Sign in to Claude</button></div>
+    <div class="row" style="margin-top:8px"><input class="tok" type="password" placeholder="Paste token (sk-ant-…)" style="flex:1"><button class="save">Save</button></div><span class="small out"></span></div>`);
+  $(".go", c).onclick = () => B.claude.login();
+  $(".save", c).onclick = async () => {
+    const ok = await B.claude.token($(".tok", c).value); $(".tok", c).value = "";
+    $(".out", c).textContent = ok ? "Signed in. You can chat now." : "That doesn't look like a Claude token. It starts with sk-ant-.";
+    if (ok) foot();
+  };
+  return c;
+}
 
 // ---------- shell ----------
 function counts() { const c = {}; for (const s of shows) c[s.status] = (c[s.status] || 0) + 1; return c; }
@@ -51,8 +67,8 @@ function nav() {
   for (const a of document.querySelectorAll("#nav a")) a.onclick = () => go(a.dataset.p);
 }
 async function foot() {
-  const [cfg, claude, key] = await Promise.all([B.config.get(), B.claudeCheck(), B.key.has()]);
-  $("#foot").innerHTML = `<div><span class="dot ${claude ? "on" : ""}"></span>Claude ${claude ? "ready" : "not found"}</div>
+  const [cfg, claude, key, tok] = await Promise.all([B.config.get(), B.claudeCheck(), B.key.has(), B.claude.hasToken()]);
+  $("#foot").innerHTML = `<div><span class="dot ${claude && tok ? "on" : ""}"></span>Claude ${!claude ? "not installed" : tok ? "signed in" : "installed"}</div>
    <div><span class="dot ${key && cfg.sender?.email ? "on" : ""}"></span>${esc(cfg.sender?.email || "No sender yet")}</div>
    <div><span class="dot ${cfg.dry_run ? "" : "on"}"></span>${cfg.dry_run ? "Practice mode (nothing sends)" : "Live sending"}</div>`;
 }
@@ -206,7 +222,7 @@ view.connections = async (m) => {
   const PRESETS = { "Gmail / Google Workspace": ["smtp.gmail.com", "imap.gmail.com"], "Outlook / Microsoft 365": ["smtp.office365.com", "outlook.office365.com"], "GoDaddy": ["smtpout.secureserver.net", "imap.secureserver.net"], "Zoho": ["smtp.zoho.com", "imap.zoho.com"] };
   const f = h(`<div><h1>Connections</h1><p class="sub">Where pitches send from, and the switches.</p>
    <div class="cards" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">
-    <div class="card"><b>Claude</b><p class="small">${claude ? "Claude Code " + esc(claude) + " is installed. If chat says to sign in, open Terminal, run <code>claude</code> and type <code>/login</code>." : "Claude Code isn't installed. Get it from claude.com/claude-code, then sign in."}</p></div>
+    <div class="card" id="claudecard"><b>Claude</b><p class="small">${claude ? "Claude Code " + esc(claude) + " is installed." : "Claude Code isn't installed. Get it from claude.com/claude-code first."}</p></div>
     <div class="card"><b>Sending email</b>
       <label>Your name</label><input id="nm"><label>Signature line (company or role)</label><input id="rl"><label>Email address</label><input id="em">
       <label>Provider</label><select id="pv"><option value="">Choose…</option>${Object.keys(PRESETS).map((k) => `<option>${k}</option>`).join("")}<option value="custom">Other (enter servers)</option></select>
@@ -232,6 +248,8 @@ view.connections = async (m) => {
   };
   $("#save2", f).onclick = async () => { const c = await B.config.get(); c.dry_run = $("#dry", f).checked; c.daily_cap = +$("#cap", f).value; c.followup_after_days = +$("#fu", f).value; await B.config.set(c); $("#out2", f).textContent = "Saved."; foot(); };
   $("#ows", f).onclick = () => B.open(".");
+  if (claude) $("#claudecard", f).append(await B.claude.hasToken() ? h(`<p class="small">✓ Signed in for a year. <a href="#" id="resign">Sign in again</a></p>`) : signIn(""));
+  const rs = $("#resign", f); if (rs) rs.onclick = (e) => { e.preventDefault(); rs.parentElement.replaceWith(signIn("")); };
   m.append(f);
 };
 

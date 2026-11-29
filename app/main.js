@@ -15,7 +15,8 @@ let PATHENV = process.env.PATH;
 try { PATHENV = execFileSync("/bin/zsh", ["-ilc", "echo $PATH"], { timeout: 5000 }).toString().trim().split("\n").pop(); } catch {}
 // Claude Code's installer uses ~/.local/bin, which apps opened from the Dock don't see; add the usual places explicitly.
 PATHENV = [path.join(os.homedir(), ".local", "bin"), path.join(os.homedir(), ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin", PATHENV].join(":");
-const env = (extra = {}) => ({ ...process.env, PATH: PATHENV, ...extra });
+// A long-lived Claude token (from `claude setup-token`, saved in the keychain) beats the short-lived login that expires.
+const env = (extra = {}) => { const t = keychainGet("claude-token"); return { ...process.env, PATH: PATHENV, ...(t ? { CLAUDE_CODE_OAUTH_TOKEN: t } : {}), ...extra }; };
 
 function copyMissing(src, dst) {  // first run installs the workspace; later runs only add new template files, never overwrite the user's
   fs.mkdirSync(dst, { recursive: true });
@@ -27,8 +28,8 @@ function copyMissing(src, dst) {  // first run installs the workspace; later run
   }
 }
 
-function keychainGet() {
-  try { return execFileSync("security", ["find-generic-password", "-s", KEY.service, "-a", KEY.account, "-w"]).toString().trim(); }
+function keychainGet(account = KEY.account) {
+  try { return execFileSync("security", ["find-generic-password", "-s", KEY.service, "-a", account, "-w"]).toString().trim(); }
   catch { return ""; }
 }
 
@@ -61,6 +62,18 @@ ipcMain.handle("key:set", (_, pw) => {
   try { execFileSync("security", ["add-generic-password", "-U", "-s", KEY.service, "-a", KEY.account, "-w", pw]); return true; } catch { return false; }
 });
 ipcMain.handle("key:has", () => !!keychainGet());
+ipcMain.handle("claude:token", (_, t) => {
+  t = (t || "").trim(); if (!/^sk-ant-/.test(t)) return false;
+  try { execFileSync("security", ["add-generic-password", "-U", "-s", KEY.service, "-a", "claude-token", "-w", t]); return true; } catch { return false; }
+});
+ipcMain.handle("claude:hasToken", () => !!keychainGet("claude-token"));
+// Opens Terminal on `claude setup-token`: the user signs in in their browser and gets a token that lasts a year.
+ipcMain.handle("claude:login", () => {
+  const sh = `export PATH=${JSON.stringify(PATHENV)}; clear; echo 'Sign in to Claude for Booked. When it prints a token starting with sk-ant-, copy it and paste it into Booked.'; echo; claude setup-token`;
+  spawn("osascript", ["-e", `tell application "Terminal" to do script ${JSON.stringify(sh)}`, "-e", 'tell application "Terminal" to activate']);
+  return true;
+});
+const AUTH = /401|authenticat|expired|\/login|not logged in|invalid api key/i;
 ipcMain.handle("claude:check", async () => { const r = await run("claude", ["--version"]); return r.ok ? r.out.trim() : ""; });
 ipcMain.handle("open", (_, target) => { if (/^https?:\/\//.test(target)) shell.openExternal(target); else shell.openPath(safe(target)); });
 
@@ -72,7 +85,7 @@ ipcMain.handle("chat:send", (e, msg, fresh) => {
     "--append-system-prompt", "You are running inside the Booked desktop app. The user can only talk to you here. Never send an email, submit a form or sign up anywhere until the user says yes in this chat."];
   if (!fresh) args.unshift("--continue");
   chatProc = spawn("claude", args, { cwd: WS, env: env({ SMTP_PASSWORD: keychainGet() }) });
-  let buf = "";
+  let buf = "", authFail = false;
   const emit = (type, text) => e.sender.send("chat:event", { type, text });
   chatProc.stdout.on("data", (d) => {
     buf += d; let i;
@@ -81,10 +94,10 @@ ipcMain.handle("chat:send", (e, msg, fresh) => {
       try {
         const ev = JSON.parse(line);
         if (ev.type === "assistant") for (const c of ev.message.content || []) {
-          if (c.type === "text") emit("text", c.text);
+          if (c.type === "text") { if (AUTH.test(c.text) && /API Error|Failed to authenticate/.test(c.text)) { authFail = true; continue; } emit("text", c.text); }
           if (c.type === "tool_use") emit("tool", c.name + (c.input?.command ? ": " + c.input.command.slice(0, 80) : c.input?.file_path ? ": " + path.basename(c.input.file_path) : ""));
         }
-        if (ev.type === "result" && ev.is_error) emit("error", ev.result || "error");
+        if (ev.type === "result" && ev.is_error) { if (AUTH.test(ev.result || "")) authFail = true; else emit("error", ev.result || "error"); }
       } catch {}
     }
   });
@@ -92,7 +105,7 @@ ipcMain.handle("chat:send", (e, msg, fresh) => {
   chatProc.stderr.on("data", (d) => (err += d));
   chatProc.on("error", () => emit("error", "Claude Code isn't installed. Install it from https://claude.com/claude-code, then sign in."));
   chatProc.on("close", () => {
-    if (/auth|login|expired/i.test(err + buf)) emit("error", "Claude needs you to sign in once: open Terminal, run  claude  and type  /login");
+    if (authFail || AUTH.test(err)) emit("login", "Booked needs you to sign in to Claude. It takes a minute and lasts a year.");
     chatProc = null; emit("done", "");
   });
   return { ok: true };
