@@ -11,7 +11,7 @@ a host replies. One switch turns it on or off.
   python3 engine.py dashboard    # writes dashboard.html
 Standard library only. Uses curl for HTTP and the `claude` CLI (or ANTHROPIC_API_KEY) to write pitches.
 """
-import json, os, re, sqlite3, subprocess, sys, time, smtplib, imaplib, email.utils, email, html
+import re, email.header, json, os, re, sqlite3, subprocess, sys, time, smtplib, imaplib, email.utils, email, html
 from email.message import EmailMessage
 from datetime import datetime, timezone, timedelta
 import xml.etree.ElementTree as ET
@@ -168,17 +168,46 @@ def check_replies():
     s = CFG["sender"]
     if not (s.get("email") and os.environ.get("SMTP_PASSWORD")):
         print("NO_EMAIL: connect your email on the Connections page once; Booked then checks replies by itself."); return None
-    m = imaplib.IMAP4_SSL(s.get("imap_host", "imap.gmail.com")); m.login(s["email"], os.environ["SMTP_PASSWORD"]); m.select("INBOX", readonly=True)
+    m = imaplib.IMAP4_SSL(s.get("imap_host", "imap.gmail.com")); m.login(s["email"], os.environ["SMTP_PASSWORD"])
+    # Host replies often land in Spam, so both folders are read.
+    folders = ["INBOX"] + [f for f in ("Spam", "Junk", "[Gmail]/Spam") if m.select(f'"{f}"', readonly=True)[0] == "OK"]
     found = {}
-    for feed, mail in DB.execute("select feed,email from shows where status in ('sent','followed_up','replied') and email!=''").fetchall():
-        typ, ids = m.search(None, f'(FROM "{mail}")')
-        if not (ids and ids[0]): continue
-        _, data = m.fetch(ids[0].split()[-1], "(RFC822)")
-        msg = email.message_from_bytes(data[0][1])
-        part = next((p for p in msg.walk() if p.get_content_type() == "text/plain"), msg)
-        found[feed] = (msg.get("Subject", ""), (part.get_payload(decode=True) or b"").decode(errors="ignore").strip()[:3000])
-        DB.execute("update shows set status='replied', replied_at=coalesce(replied_at,?) where feed=? and status in ('sent','followed_up')", (now().isoformat(), feed))
+    rows = DB.execute("select feed,email,pitch_subject from shows where status in ('sent','followed_up','replied') and email!=''").fetchall()
+    for folder in folders:
+        m.select(f'"{folder}"', readonly=True)
+        for feed, mail, subj in rows:
+            if feed in found: continue
+            # shortcut: matches the pitched address only; a producer replying from another address is caught by the requests reader.
+            typ, ids = m.search(None, f'(FROM "{mail}")')
+            ids = [i for i in (ids[0].split() if ids and ids[0] else [])]
+            for i in reversed(ids):
+                _, data = m.fetch(i, "(BODY.PEEK[])")
+                msg = email.message_from_bytes(data[0][1])
+                if s["email"].lower() in (msg.get("From", "")).lower(): continue  # our own sent copy
+                part = next((p for p in msg.walk() if p.get_content_type() == "text/plain"), msg)
+                found[feed] = (msg.get("Subject", "") + (" [in Spam]" if folder != "INBOX" else ""), (part.get_payload(decode=True) or b"").decode(errors="ignore").strip()[:3000])
+                DB.execute("update shows set status='replied', replied_at=coalesce(replied_at,?) where feed=? and status in ('sent','followed_up')", (now().isoformat(), feed))
+                break
     DB.commit(); m.logout(); return found
+
+def other_replies(seen):
+    """Replies to our pitches from an address we did not pitch (a producer or assistant). Printed for the agent; statuses are not changed."""
+    s = CFG["sender"]; out = []
+    m = imaplib.IMAP4_SSL(s.get("imap_host", "imap.gmail.com")); m.login(s["email"], os.environ["SMTP_PASSWORD"])
+    pitched = {e.lower() for (e,) in DB.execute("select email from shows where email!=''")}
+    since = (now() - timedelta(days=21)).strftime("%d-%b-%Y")
+    for folder in ["INBOX", "Spam", "Junk", "[Gmail]/Spam"]:
+        if m.select(f'"{folder}"', readonly=True)[0] != "OK": continue
+        _, ids = m.search(None, f'(SINCE {since} SUBJECT "Re:")')
+        for i in (ids[0].split() if ids and ids[0] else []):
+            msg = email.message_from_bytes(m.fetch(i, "(BODY.PEEK[])")[1][0][1])
+            frm = msg.get("From", ""); addr = (re.findall(r"[\w.+-]+@[\w.-]+", frm) or [""])[0].lower()
+            if addr in pitched or addr == s["email"].lower(): continue
+            subj = str(email.header.make_header(email.header.decode_header(msg.get("Subject", ""))))
+            if not any(w in subj.lower() for w in ("guest", "podcast", "episode", "show")): continue
+            part = next((p for p in msg.walk() if p.get_content_type() == "text/plain"), msg)
+            out.append((frm + (" [in Spam]" if folder != "INBOX" else ""), subj, (part.get_payload(decode=True) or b"").decode(errors="ignore").strip()[:2000]))
+    m.logout(); return out
 
 def follow_up():
     cutoff = (now() - timedelta(days=CFG["followup_after_days"])).isoformat()
@@ -221,8 +250,13 @@ if __name__ == "__main__":
         cols = ["feed","name","host","email","apple_url","last_ep","recent","guest_ratio","fit","score","status","pitch_subject","pitch_body","sent_at","followup_at","replied_at","note"]
         print(json.dumps([dict(zip(cols, r)) for r in DB.execute(f"select {','.join(cols)} from shows where status!='skipped' order by score desc")]))
     elif a[0] == "set":  # set FEED STATUS  (approved, queued, booked, recorded, live, declined)
-        assert a[2] in ("approved", "queued", "booked", "recorded", "live", "declined", "replied"), "unknown status"
+        assert a[2] in ("approved", "queued", "applied", "booked", "recorded", "live", "declined", "replied"), "unknown status"
         DB.execute("update shows set status=? where feed=?", (a[2], a[1])); DB.commit(); print("ok")
+    elif a[0] == "applied":  # applied NAME URL [NOTE]  - logs a submitted guest application (or a calendar link left for the guest)
+        DB.execute("insert or ignore into shows(feed,name,status) values(?,?,?)", ("form:" + a[2], a[1], "applied"))
+        DB.execute("update shows set status='applied', name=?, note=?, sent_at=coalesce(sent_at,?) where feed=?", (a[1], a[3] if len(a) > 3 else a[2], now().isoformat(), "form:" + a[2])); DB.commit(); print("ok")
+    elif a[0] == "applied-list":  # every application already made, so nothing is applied to twice
+        for r in DB.execute("select name, feed, status, note from shows where feed like 'form:%' or feed like 'manual:%'"): print(" | ".join(str(x) for x in r))
     elif a[0] == "edit":  # edit FEED < {"subject":..,"body":..}
         d = json.load(sys.stdin)
         DB.execute("update shows set pitch_subject=?, pitch_body=? where feed=?", (d["subject"], d["body"], a[1])); DB.commit(); print("ok")
@@ -241,4 +275,5 @@ if __name__ == "__main__":
         pending = DB.execute("select count(*) from shows where status in ('sent','followed_up')").fetchone()[0]
         print(f"{len(r)} replies, {pending} pitches still waiting.")
         for f, (subj, body) in r.items(): print(f"\n=== {names.get(f, f)} | {subj}\n{body}")
+        for frm, subj, body in other_replies(set(r)): print(f"\n=== UNMATCHED reply from {frm} | {subj}\n{body}")
     else: {"run": run, "discover": discover, "status": status, "dashboard": dashboard}[a[0]]()

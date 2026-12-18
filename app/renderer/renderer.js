@@ -5,7 +5,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const day = (s) => (s || "").slice(0, 10);
 const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
 
-const STAGES = [["found", "Found"], ["queued", "Pitch drafted"], ["approved", "Approved"], ["sent", "Sent"], ["followed_up", "Followed up"], ["replied", "Replied"], ["booked", "Booked"], ["recorded", "Recorded"], ["live", "Live"]];
+const STAGES = [["found", "Found"], ["queued", "Pitch drafted"], ["approved", "Approved"], ["sent", "Sent"], ["applied", "Applied"], ["followed_up", "Followed up"], ["replied", "Replied"], ["booked", "Booked"], ["recorded", "Recorded"], ["live", "Live"]];
 const PAGES = [
   ["studio", "Booking studio"], ["requests", "Requests"], ["pipeline", "Pipeline"], ["shows", "Shows"], ["pitches", "Pitches"], ["inbox", "Inbox"],
   ["platforms", "Platforms"], ["brain", "Guest Brain"], ["results", "Results"], ["connections", "Connections"],
@@ -19,7 +19,7 @@ const chat = h(`<div class="chat"><div class="log"></div>
   <div style="display:flex;flex-direction:column;gap:6px"><button class="primary">Send</button><button class="stop" hidden>Stop</button></div></div></div>`);
 const log = $(".log", chat), box = $("textarea", chat), sendBtn = $(".primary", chat), stopBtn = $(".stop", chat);
 let fresh = true, working = false, cur = null;
-const QUICK = ["/continue", "Set me up", "Find shows", "Draft 4 pitches", "Check replies", "Follow-ups due", "Write my platform profiles", "/done"];
+const QUICK = ["/continue", "Set me up", "Find shows", "Apply me to 10 shows", "Draft 4 pitches", "Check replies", "Follow-ups due", "Write my platform profiles", "/done"];
 for (const q of QUICK) { const b = h(`<button>${q}</button>`); b.onclick = () => ask(q === "Set me up" ? "/start" : q); $(".quick", chat).append(b); }
 function bubble(cls, text) { const d = h(`<div class="msg ${cls}"></div>`); d.textContent = text; log.append(d); log.scrollTop = 1e9; return d; }
 B.claude.hasToken().then((t) => { if (!t) log.append(signIn("First, connect Booked to your Claude account.")); });
@@ -111,7 +111,7 @@ view.requests = (m) => {
 view.studio = (m) => {
   const c = counts(), due = shows.filter((s) => s.status === "sent" && s.followup_at && s.followup_at <= new Date().toISOString());
   const left = h(`<div style="overflow:auto"><h1>Booking studio</h1><p class="sub">Today at a glance. Ask anything on the right.</p>
-   <div class="cards">${[["Pitched", (c.sent || 0) + (c.followed_up || 0) + (c.replied || 0) + (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Replies", c.replied || 0], ["Booked", (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Waiting for you", (c.queued || 0)]]
+   <div class="cards">${[["Pitched", (c.sent || 0) + (c.applied || 0) + (c.followed_up || 0) + (c.replied || 0) + (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Replies", c.replied || 0], ["Booked", (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Waiting for you", (c.queued || 0)]]
      .map(([k, v]) => `<div class="card stat"><b>${v}</b><span>${k}</span></div>`).join("")}</div>
    <h2>Briefing</h2><ul class="briefing">
      ${requests.filter((r) => r.status === "new").length ? `<li><b>${requests.filter((r) => r.status === "new").length}</b> host request(s) to answer now: open Requests.</li>` : ""}
