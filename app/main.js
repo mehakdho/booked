@@ -16,7 +16,9 @@ try { PATHENV = execFileSync("/bin/zsh", ["-ilc", "echo $PATH"], { timeout: 5000
 // Claude Code's installer uses ~/.local/bin, which apps opened from the Dock don't see; add the usual places explicitly.
 PATHENV = [path.join(os.homedir(), ".local", "bin"), path.join(os.homedir(), ".claude", "local"), "/opt/homebrew/bin", "/usr/local/bin", PATHENV].join(":");
 // A long-lived Claude token (from `claude setup-token`, saved in the keychain) beats the short-lived login that expires.
-const env = (extra = {}) => { const t = keychainGet("claude-token"); return { ...process.env, PATH: PATHENV, ...(t ? { CLAUDE_CODE_OAUTH_TOKEN: t } : {}), ...extra }; };
+// Chrome tools only work under the normal claude.ai login, not the long-lived token, so chat prefers that login when it is live.
+const loginLive = () => { try { return JSON.parse(execFileSync("claude", ["auth", "status"], { env: { ...process.env, PATH: PATHENV }, timeout: 15000 }).toString()).authMethod === "claude.ai"; } catch { return false; } };
+const env = (extra = {}, preferLogin = false) => { const t = preferLogin && loginLive() ? "" : keychainGet("claude-token"); return { ...process.env, PATH: PATHENV, ...(t ? { CLAUDE_CODE_OAUTH_TOKEN: t } : {}), ...extra }; };
 
 function copyMissing(src, dst) {  // first run installs the workspace; later runs only add new template files, never overwrite the user's
   fs.mkdirSync(dst, { recursive: true });
@@ -103,7 +105,7 @@ ipcMain.handle("chat:send", (e, msg, fresh) => {
     "--chrome", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,Task,mcp__claude-in-chrome__*",
     "--append-system-prompt", "You are running inside the Booked desktop app. The user can only talk to you here. Never send an email, submit a form or sign up anywhere until the user says yes in this chat; one yes covers a whole batch of applications they approved. You have the user's Chrome: fill and submit guest application forms there with the bulk-apply skill. Never book a calendar slot for the guest, never tick a captcha, never pay. \"Apply me to N shows\" means: run the bulk-apply skill for N shows now. Everything else: do it at once with your tools, then report what you did. Do not explain why something might not work, and do not ask the user anything already in config.json, guest/ or memory/. The on/off switch and practice mode only gate sending, never reading. To check replies run `python3 engine.py replies` (it reads the inbox even when the engine is off) and draft an answer for each reply. If it prints NO_EMAIL, say only: \"Connect your email once on the Connections page and I will check replies by myself.\""];
   if (!fresh) args.unshift("--continue");
-  chatProc = spawn("claude", args, { cwd: WS, env: env({ SMTP_PASSWORD: keychainGet() }) });
+  chatProc = spawn("claude", args, { cwd: WS, env: env({ SMTP_PASSWORD: keychainGet() }, true) });
   let buf = "", authFail = false;
   const emit = (type, text) => e.sender.send("chat:event", { type, text });
   chatProc.stdout.on("data", (d) => {
