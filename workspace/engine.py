@@ -153,9 +153,13 @@ def sent_today():
     day = now().date().isoformat()
     return DB.execute("select count(*) from shows where substr(sent_at,1,10)=?", (day,)).fetchone()[0]
 
+GENERIC = re.compile(r"^(info|hello|contact|podcast|podcasts|team|admin|support|office|media|letstalk|septic)@", re.I)
+
 def send_approved():
     left = CFG["daily_cap"] - sent_today()
     for feed, mail, subj, body in DB.execute("select feed,email,pitch_subject,pitch_body from shows where status='approved' order by score desc limit ?", (max(left, 0),)).fetchall():
+        if GENERIC.match(mail):  # shared inboxes (info@, podcasts@...) almost never answer a cold pitch
+            DB.execute("update shows set status='found', note=coalesce(note,'')||' | generic inbox: find host email' where feed=?", (feed,)); DB.commit(); continue
         smtp_send(mail, subj, body)
         DB.execute("update shows set status='sent', sent_at=? where feed=?", (now().isoformat(), feed)); DB.commit()
 

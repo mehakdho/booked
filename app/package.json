@@ -1,7 +1,7 @@
 {
   "name": "booked",
   "productName": "Booked",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Your podcast booking department, with Claude inside.",
   "main": "main.js",
   "license": "MIT",
@@ -34,7 +34,7 @@
     ],
     "mac": {
       "category": "public.app-category.productivity",
-      "target": "dmg",
+      "target": ["dmg", "zip"],
       "identity": null
     }
   }

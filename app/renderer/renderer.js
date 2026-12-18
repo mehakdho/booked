@@ -7,10 +7,10 @@ const h = (html) => { const t = document.createElement("template"); t.innerHTML 
 
 const STAGES = [["found", "Found"], ["queued", "Pitch drafted"], ["approved", "Approved"], ["sent", "Sent"], ["followed_up", "Followed up"], ["replied", "Replied"], ["booked", "Booked"], ["recorded", "Recorded"], ["live", "Live"]];
 const PAGES = [
-  ["studio", "Booking studio"], ["pipeline", "Pipeline"], ["shows", "Shows"], ["pitches", "Pitches"], ["inbox", "Inbox"],
+  ["studio", "Booking studio"], ["requests", "Requests"], ["pipeline", "Pipeline"], ["shows", "Shows"], ["pitches", "Pitches"], ["inbox", "Inbox"],
   ["platforms", "Platforms"], ["brain", "Guest Brain"], ["results", "Results"], ["connections", "Connections"],
 ];
-let page = "studio", shows = [];
+let page = "studio", shows = [], requests = [];
 
 // ---------- chat (lives across page switches) ----------
 const chat = h(`<div class="chat"><div class="log"></div>
@@ -64,7 +64,7 @@ function signIn(note) {
 // ---------- shell ----------
 function counts() { const c = {}; for (const s of shows) c[s.status] = (c[s.status] || 0) + 1; return c; }
 function nav() {
-  const c = counts(), badge = { pitches: (c.queued || 0) + (c.approved || 0), inbox: c.replied || 0 };
+  const c = counts(), badge = { requests: requests.filter((r) => r.status === "new").length, pitches: (c.queued || 0) + (c.approved || 0), inbox: c.replied || 0 };
   $("#nav").innerHTML = PAGES.map(([id, label]) => `<a data-p="${id}" class="${id === page ? "on" : ""}">${label}${badge[id] ? `<span class="n">${badge[id]}</span>` : ""}</a>`).join("");
   for (const a of document.querySelectorAll("#nav a")) a.onclick = () => go(a.dataset.p);
 }
@@ -74,19 +74,45 @@ async function foot() {
    <div><span class="dot ${key && cfg.sender?.email ? "on" : ""}"></span>${esc(cfg.sender?.email || "No sender yet")}</div>
    <div><span class="dot ${cfg.dry_run ? "" : "on"}"></span>${cfg.dry_run ? "Practice mode (nothing sends)" : "Live sending"}</div>`;
 }
-async function refresh() { shows = await B.shows.list(); nav(); render(); foot(); }
+async function refresh() { [shows, requests] = await Promise.all([B.shows.list(), B.requests.list()]); nav(); render(); foot(); }
 function go(p) { page = p; nav(); render(); }
 
 const view = {};
 function render() { const m = $("#main"); m.innerHTML = ""; view[page](m); }
 
 // ---------- pages ----------
+B.requests.onChange(() => refresh());
+function showUpdate(v) {
+  if (!v || document.getElementById("upd")) return;
+  const b = h(`<div id="upd" style="position:fixed;top:12px;right:16px;z-index:9;background:#1f2937;color:#fff;padding:10px 14px;border-radius:10px;display:flex;gap:10px;align-items:center;font-size:13px">A new version of Booked (${esc(v)}) is ready.<button class="primary">Update now</button></div>`);
+  $("button", b).onclick = async () => { $("button", b).textContent = "Updating…"; $("button", b).disabled = true; await B.update.install(); };
+  document.body.append(b);
+}
+B.update.on(showUpdate); B.update.get().then(showUpdate);
+view.requests = (m) => {
+  const open = requests.filter((r) => r.status === "new");
+  m.append(h(`<div><h1>Requests</h1><p class="sub">Hosts and journalists asking for a guest right now. Booked checks every hour and drafts the answer; you send it. Answering within the hour is what gets invites.</p><button id="chk">Check now</button></div>`));
+  $("#chk", m).onclick = async (e) => { e.target.textContent = "Checking…"; e.target.disabled = true; await B.requests.run(); refresh(); };
+  if (!open.length) return m.append(h(`<p class="empty">No open requests. Booked reads Qwoted, Podcast Guests, PodMatch, MatchMaker, HARO and Featured emails in your inbox every hour, so join those (Platforms page) and they arrive here.</p>`));
+  for (const r of open) {
+    const link = /^https?:/.test(r.reply_to || "") ? r.reply_to : /@/.test(r.reply_to || "") ? `mailto:${r.reply_to}` : "";
+    const c = h(`<div class="card" style="margin-top:12px"><b>${esc(r.outlet || r.source)}</b> <span class="small">${esc(r.journalist || "")} · ${r.score}/10${r.deadline ? " · deadline " + esc(r.deadline) : ""}</span>
+      <p><b>They want:</b> ${esc(r.query)}</p><p class="small">${esc(r.reason || "")}</p>
+      <textarea rows="8" style="width:100%">${esc(r.answer)}</textarea>
+      <div class="row"><button class="primary cp">Copy answer${link ? " and open" : ""}</button><button class="ok">Mark answered</button><button class="danger no">Not for us</button></div></div>`);
+    $(".cp", c).onclick = () => { navigator.clipboard.writeText($("textarea", c).value); if (link) B.open(link); };
+    $(".ok", c).onclick = async () => { await B.requests.set(r.id, "answered"); refresh(); };
+    $(".no", c).onclick = async () => { await B.requests.set(r.id, "dismissed"); refresh(); };
+    m.append(c);
+  }
+};
 view.studio = (m) => {
   const c = counts(), due = shows.filter((s) => s.status === "sent" && s.followup_at && s.followup_at <= new Date().toISOString());
   const left = h(`<div style="overflow:auto"><h1>Booking studio</h1><p class="sub">Today at a glance. Ask anything on the right.</p>
    <div class="cards">${[["Pitched", (c.sent || 0) + (c.followed_up || 0) + (c.replied || 0) + (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Replies", c.replied || 0], ["Booked", (c.booked || 0) + (c.recorded || 0) + (c.live || 0)], ["Waiting for you", (c.queued || 0)]]
      .map(([k, v]) => `<div class="card stat"><b>${v}</b><span>${k}</span></div>`).join("")}</div>
    <h2>Briefing</h2><ul class="briefing">
+     ${requests.filter((r) => r.status === "new").length ? `<li><b>${requests.filter((r) => r.status === "new").length}</b> host request(s) to answer now: open Requests.</li>` : ""}
      ${c.replied ? `<li><b>${c.replied}</b> host repl${c.replied > 1 ? "ies" : "y"} waiting: open Inbox.</li>` : ""}
      ${due.length ? `<li><b>${due.length}</b> follow-up${due.length > 1 ? "s" : ""} due.</li>` : ""}
      ${c.queued ? `<li><b>${c.queued}</b> pitch${c.queued > 1 ? "es" : ""} need your approval.</li>` : ""}
