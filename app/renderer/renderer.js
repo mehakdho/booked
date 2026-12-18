@@ -91,7 +91,9 @@ function showUpdate(v) {
 B.update.on(showUpdate); B.update.get().then(showUpdate);
 view.requests = (m) => {
   const open = requests.filter((r) => r.status === "new");
-  m.append(h(`<div><h1>Requests</h1><p class="sub">Hosts and journalists asking for a guest right now. Booked checks every hour and drafts the answer; you send it. Answering within the hour is what gets invites.</p><button id="chk">Check now</button></div>`));
+  m.append(h(`<div><h1>Requests</h1><p class="sub">Hosts and journalists asking for a guest right now. Booked checks every hour and drafts the answer; you send it. Answering within the hour is what gets invites.</p><button id="chk">Check now</button>
+    <label style="display:block;margin-top:10px"><input type="checkbox" id="auto"> Send answers automatically when a strong match (7/10 or better) gives an email address</label></div>`));
+  B.config.get().then((cfg) => { const a = $("#auto", m); if (!a) return; a.checked = !!cfg.auto_answer; a.onchange = async () => { const c = await B.config.get(); c.auto_answer = a.checked; await B.config.set(c); }; });
   $("#chk", m).onclick = async (e) => { e.target.textContent = "Checking…"; e.target.disabled = true; await B.requests.run(); refresh(); };
   if (!open.length) return m.append(h(`<p class="empty">No open requests. Booked reads Qwoted, Podcast Guests, PodMatch, MatchMaker, HARO and Featured emails in your inbox every hour, so join those (Platforms page) and they arrive here.</p>`));
   for (const r of open) {
