@@ -9,7 +9,7 @@ expertise, and drafts an answer for the strong ones. Nothing is sent.
 """
 import os, sys, json, re, glob, imaplib, email, sqlite3, hashlib
 from email.header import decode_header
-from engine import CFG, llm, HERE, DB
+from engine import CFG, llm, HERE, DB, smtp_send
 import time
 
 INBOX = os.path.join(HERE, "inbox"); os.makedirs(INBOX, exist_ok=True)
@@ -50,7 +50,8 @@ Angles: {angles}
 Score 0-10: 10 = the request is squarely his expertise and he has a specific fact to offer; 6 = relevant but
 generic; below 5 = not his field. Only for score >= 7, write the answer the journalist asked for: lead with the
 direct answer in one line, then 2-4 short specific points built only from the facts, under 170 words, plain words,
-then a one-line credential with his name and title. If the request asks for something he doesn't have
+then a one-line credential with his name and title. It is sent by his booker {booker}, so write it as the
+booker introducing him in the third person ("{name} can speak to..."), never as him. If the request asks for something he doesn't have
 (a statistic, a client story, a specific credential), score it below 7.
 Strict sourcing: every factual sentence must restate a fact above word for word in meaning. Opinions may only
 restate the Angles above. Never add reasons, margins, valuations, revenue ranges or descriptions that are not
@@ -68,7 +69,7 @@ def process():
     for path in sorted(glob.glob(os.path.join(INBOX, "*.txt"))):
         f = os.path.basename(path)
         if f in done: continue
-        raw = llm(PROMPT.format(name=g["name"], facts=g["facts"], angles=g["angles"], email=open(path).read()[:30000]))
+        raw = llm(PROMPT.format(booker=CFG["sender"].get("name", "his team"), name=g["name"], facts=g["facts"], angles=g["angles"], email=open(path).read()[:30000]))
         m = re.search(r"\[.*\]", raw, re.S)
         items = json.loads(m.group(0), strict=False) if m else []
         src = re.search(r"FROM: .*?@([\w.]+)", open(path).read()); src = src.group(1) if src else ""
@@ -83,9 +84,27 @@ def process():
         DB.commit()
     print(f"process: {new} requests read")
 
-def run():  # what the app calls every hour: pull new emails, read them, draft answers
+def auto_answer():
+    """If the user switched on auto_answer: email the drafted answer to every strong request that gave an email
+    address (form and platform links stay on the Requests page). Capped per day; each request is answered once."""
+    if not CFG.get("auto_answer"): return
+    s = CFG["sender"]; cap = CFG.get("auto_answer_daily_cap", 10)
+    today = DB.execute("select count(*) from requests where status='answered' and reason like '%auto-sent ' || date('now') || '%'").fetchone()[0]
+    rows = DB.execute("select id,outlet,journalist,reply_to,answer from requests where status='new' and score>=7 and answer!='' order by score desc").fetchall()
+    for rid, outlet, who, to, answer in rows:
+        if today >= cap: break
+        m = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", to or "")
+        if not m: continue
+        first = (who or "").split()[0] if (who or "").strip() else "there"
+        body = f"Hi {first},\n\n{answer.strip()}\n\nBest,\n{s['name']}\n{s.get('role', '')}".strip()
+        smtp_send(m.group(0), f"{CFG['guest']['name']} for {outlet or 'your request'}", body)
+        if CFG.get("dry_run", True): continue  # practice mode: nothing went out, so keep it open
+        DB.execute("update requests set status='answered', reason=coalesce(reason,'')||' | auto-sent '||date('now') where id=?", (rid,)); DB.commit()
+        today += 1; print(f"answered {outlet} -> {m.group(0)}")
+
+def run():  # what the app calls every hour: pull new emails, read them, draft answers, send the strong ones
     if not os.environ.get("SMTP_PASSWORD"): print("NO_EMAIL"); return
-    fetch(); process()
+    fetch(); process(); auto_answer()
 
 def export():
     cols = ["id", "source", "outlet", "journalist", "reply_to", "deadline", "query", "score", "reason", "answer", "status"]
