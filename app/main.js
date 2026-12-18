@@ -1,5 +1,5 @@
 // Booked: desktop shell. Claude Code runs inside the user's workspace (~/Documents/Booked); the engine is Python stdlib.
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, Notification, net } = require("electron");
 const { spawn, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -24,7 +24,7 @@ function copyMissing(src, dst) {  // first run installs the workspace; later run
     if (f === "engine.db") continue;
     const s = path.join(src, f), d = path.join(dst, f);
     if (fs.statSync(s).isDirectory()) copyMissing(s, d);
-    else if (!fs.existsSync(d) || f === "engine.py" || (s.includes(`${path.sep}.claude${path.sep}`))) fs.copyFileSync(s, d);
+    else if (!fs.existsSync(d) || f === "engine.py" || f === "requests_reader.py" || (s.includes(`${path.sep}.claude${path.sep}`))) fs.copyFileSync(s, d);
   }
 }
 
@@ -44,9 +44,13 @@ function run(cmd, args, input) {
   });
 }
 const engine = (...a) => run("python3", ["engine.py", ...a]);
+const reqs = (...a) => run("python3", ["requests_reader.py", ...a]);
 const safe = (rel) => { const p = path.resolve(WS, rel); if (p !== WS && !p.startsWith(WS + path.sep)) throw new Error("outside workspace"); return p; };
 
 ipcMain.handle("ws:path", () => WS);
+ipcMain.handle("requests:list", async () => { const r = await reqs("export"); try { return JSON.parse(r.out); } catch { return []; } });
+ipcMain.handle("requests:set", (_, id, status) => reqs("set", id, status));
+ipcMain.handle("requests:run", () => hourly());
 ipcMain.handle("shows:list", async () => { const r = await engine("export"); try { return JSON.parse(r.out); } catch { return []; } });
 ipcMain.handle("shows:set", (_, feed, status) => engine("set", feed, status));
 ipcMain.handle("shows:edit", (_, feed, subject, body) => run("python3", ["engine.py", "edit", feed], JSON.stringify({ subject, body })));
@@ -90,7 +94,7 @@ ipcMain.handle("claude:login", (e) => {
 });
 const AUTH = /401|authenticat|expired|\/login|not logged in|invalid api key/i;
 ipcMain.handle("claude:check", async () => { const r = await run("claude", ["--version"]); return r.ok ? r.out.trim() : ""; });
-ipcMain.handle("open", (_, target) => { if (/^https?:\/\//.test(target)) shell.openExternal(target); else shell.openPath(safe(target)); });
+ipcMain.handle("open", (_, target) => { if (/^(https?:\/\/|mailto:)/.test(target)) shell.openExternal(target); else shell.openPath(safe(target)); });
 
 // Chat: one Claude Code turn per message, continuing the workspace conversation. Streams text and tool activity.
 ipcMain.handle("chat:send", (e, msg, fresh) => {
@@ -127,8 +131,46 @@ ipcMain.handle("chat:send", (e, msg, fresh) => {
 });
 ipcMain.handle("chat:stop", () => { if (chatProc) chatProc.kill(); return true; });
 
+// Every hour, without anyone asking: read new host/journalist requests and draft answers (read-only),
+// then let the engine check replies and send pitches the user already approved (only if its switch is on).
+let lastStrong = -1;
+async function hourly() {
+  await reqs("run"); await engine("run");
+  const list = await reqs("export"); let n = 0; try { n = JSON.parse(list.out).filter((r) => r.status === "new").length; } catch {}
+  if (n > lastStrong && lastStrong >= 0) new Notification({ title: "Booked", body: `${n} host request${n > 1 ? "s" : ""} ready to answer` }).show();
+  lastStrong = n; if (win) win.webContents.send("requests:changed");
+  return { ok: true, n };
+}
+
+// One-click updates without Apple signing: check GitHub's latest release, and on "Update now" download the zip,
+// swap the app in place and reopen it.
+const REPO = "mehakdho/booked";
+let update = null;
+const newer = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+async function checkUpdate() {
+  try {
+    const r = await (await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`)).json();
+    const v = (r.tag_name || "").replace(/^v/, ""), zip = (r.assets || []).find((a) => a.name.endsWith(".zip"));
+    if (zip && newer(v, app.getVersion())) { update = { version: v, url: zip.browser_download_url }; if (win) win.webContents.send("update:available", v); }
+  } catch {}
+}
+ipcMain.handle("update:get", () => update && update.version);
+ipcMain.handle("update:install", async () => {
+  if (!update || !app.isPackaged) return false;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "booked-up-")), zip = path.join(dir, "u.zip");
+  fs.writeFileSync(zip, Buffer.from(await (await net.fetch(update.url)).arrayBuffer()));
+  execFileSync("ditto", ["-x", "-k", zip, dir]);
+  const fresh = path.join(dir, "Booked.app"), cur = path.resolve(process.execPath, "../../..");
+  if (!fs.existsSync(fresh)) return false;
+  const sh = `while kill -0 ${process.pid} 2>/dev/null; do sleep 0.3; done; rm -rf "${cur}" && mv "${fresh}" "${cur}" && xattr -cr "${cur}"; open "${cur}"`;
+  spawn("/bin/sh", ["-c", sh], { detached: true, stdio: "ignore" }).unref();
+  app.quit(); return true;
+});
+
 app.whenReady().then(() => {
+  checkUpdate(); setInterval(checkUpdate, 6 * 60 * 60 * 1000);
   copyMissing(TEMPLATE, WS);
+  hourly(); setInterval(hourly, 60 * 60 * 1000);
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 900, minHeight: 600, titleBarStyle: "hiddenInset", backgroundColor: "#f6f5f1",
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false },

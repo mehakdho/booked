@@ -13,7 +13,7 @@ from engine import CFG, llm, HERE, DB
 import time
 
 INBOX = os.path.join(HERE, "inbox"); os.makedirs(INBOX, exist_ok=True)
-SENDERS = ["helpareporter.com", "mentionmatch.com", "qwoted.com", "featured.com"]
+SENDERS = ["helpareporter.com", "mentionmatch.com", "qwoted.com", "featured.com", "podcastguests.com", "podmatch.com", "matchmaker.fm"]
 DB.execute("""create table if not exists requests(id text primary key, source text, outlet text, journalist text,
   reply_to text, deadline text, query text, score int, reason text, answer text, status text default 'new', file text)""")
 
@@ -38,8 +38,9 @@ def fetch():
             if not os.path.exists(path): open(path, "w").write(body); n += 1
     print(f"fetch: {n} new emails")
 
-PROMPT = """You read emails from journalist-request services (HARO, MentionMatch, Qwoted, Featured).
-Split this email into the individual journalist requests it contains. Ignore welcome, verification, ads and
+PROMPT = """You read emails from request services: journalist requests (HARO, MentionMatch, Qwoted, Featured) and
+podcast hosts looking for guests (Podcast Guests newsletter, PodMatch, MatchMaker, Qwoted podcast requests).
+Split this email into the individual requests it contains (a podcast host seeking guests counts as a request). Ignore welcome, verification, ads and
 account emails (return []). For each request decide how well this expert can answer it.
 
 Expert: {name}
@@ -55,7 +56,7 @@ Strict sourcing: every factual sentence must restate a fact above word for word 
 restate the Angles above. Never add reasons, margins, valuations, revenue ranges or descriptions that are not
 written there, and never move a fact from one company to another (INFINITX facts stay with INFINITX).
 
-Return JSON only: [{{"outlet":"","journalist":"","reply_to":"email or response link","deadline":"",
+Return JSON only: [{{"outlet":"","journalist":"","reply_to":"email, response link or the show's guest application link","deadline":"",
 "query":"the request in one or two sentences","score":0,"reason":"one line","answer":""}}]
 
 EMAIL:
@@ -82,6 +83,14 @@ def process():
         DB.commit()
     print(f"process: {new} requests read")
 
+def run():  # what the app calls every hour: pull new emails, read them, draft answers
+    if not os.environ.get("SMTP_PASSWORD"): print("NO_EMAIL"); return
+    fetch(); process()
+
+def export():
+    cols = ["id", "source", "outlet", "journalist", "reply_to", "deadline", "query", "score", "reason", "answer", "status"]
+    print(json.dumps([dict(zip(cols, r)) for r in DB.execute(f"select {','.join(cols)} from requests where status in ('new','answered') and score>=7 order by status, score desc")]))
+
 def queue():
     rows = DB.execute("select id,score,outlet,journalist,deadline,reply_to,query,reason,answer from requests where status='new' and score>=7 order by score desc").fetchall()
     for r in rows:
@@ -90,4 +99,7 @@ def queue():
     print(f"\n{len(rows)} strong matches out of {total} requests read")
 
 if __name__ == "__main__":
-    {"fetch": fetch, "process": process, "queue": queue}[sys.argv[1] if len(sys.argv) > 1 else "queue"]()
+    a = sys.argv[1:] or ["queue"]
+    if a[0] == "set":  # set ID answered|dismissed
+        assert a[2] in ("answered", "dismissed", "new"); DB.execute("update requests set status=? where id=?", (a[2], a[1])); DB.commit(); print("ok")
+    else: {"fetch": fetch, "process": process, "queue": queue, "run": run, "export": export}[a[0]]()
