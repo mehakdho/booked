@@ -1,12 +1,51 @@
+<div align="center">
+
 # 🎙️ Booked
 
-**Your podcast booking department, with Claude inside.**
+### Your podcast booking department, running on your Mac.
 
-Booked is a Mac app that gets you invited onto podcasts. A Booking Guide interviews you once (17 questions) to learn what makes you worth booking. Booked then finds active shows that interview guests like you, researches each one's recent episodes, writes a pitch that names a real episode and leads with your biggest number, sends it from your own email once you approve it, follows up once, and drafts your answers when hosts reply.
+**Tell it who you are once. It finds the shows, researches them, writes a pitch for each one, sends it from your own email and handles the replies.**
 
-Everything runs on your Mac, with your own Claude and your own inbox. Nothing is sent, submitted or signed up without your yes.
+[**Download for Mac**](../../releases/latest) · Free · MIT licensed · Runs on your own Claude
+
+<img src="docs/studio.png" width="900" alt="Booked booking studio">
+
+</div>
 
 ---
+
+## First week
+
+Booked's first live run, for one founder starting from zero:
+
+| | |
+|---|---|
+| **Shows found and scored** | 342 |
+| **Pitches sent** | 35, each naming a real recent episode of that show |
+| **Interviews booked** | 2, through the shows' guest applications |
+
+<img src="docs/results.png" width="900" alt="Booked results page">
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[17-question interview<br/>builds your Guest Brain] --> B[Find active shows<br/>Apple Podcasts + RSS]
+  B --> C[Check recent episodes<br/>score the fit]
+  C --> D[Write a pitch per show<br/>one real episode, one real number]
+  D --> E{Your yes}
+  E --> F[Send from your own email<br/>minutes apart]
+  F --> G[Read replies + host requests<br/>draft the answer]
+  G --> H[Booked → prep sheet → promo kit]
+```
+
+- **It never makes things up.** Every pitch uses only facts from your Guest Brain.
+- **It works in the background.** Every hour it reads your inbox for host replies and podcast requests (Qwoted, PodMatch, MatchMaker, Podcast Guests) and drafts the answers.
+- **It sends like a person.** One pitch at a time, minutes apart, from your own mailbox.
+- **Everything is yours.** Data stays in `~/Documents/Booked`; your password stays in the macOS keychain. No server.
+- **One-click updates.** A banner appears when a new version is out. Press **Update now**.
+
+<img src="docs/pipeline.png" width="900" alt="Booked pipeline board">
 
 ## Install
 
